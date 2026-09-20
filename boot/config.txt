@@ -1,0 +1,14 @@
+# rpi-chainboot: SD card configuration
+arm_64bit=1
+enable_uart=1
+
+# PL011 (UART0) is wired to the Bluetooth controller by default on Pi 3/4.
+# This frees it and routes it to GPIO14/15 instead.
+dtoverlay=disable-bt
+
+# Uncomment if the firmware ever places the device tree somewhere that collides
+# with the loader (0x02000000..0x02200000) or with the received kernel.
+#device_tree_address=0x03000000
+
+# Uncomment to also see the firmware's own boot log on the same UART.
+#uart_2ndstage=1

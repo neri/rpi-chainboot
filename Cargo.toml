@@ -1,0 +1,11 @@
+[workspace]
+resolver = "2"
+members = ["chainboot", "hello", "chainboot-send"]
+# The device crates only build for aarch64-unknown-none, so a bare `cargo build`
+# at the workspace root builds the host tool only. Use the Makefile for the rest.
+default-members = ["chainboot-send"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+debug = true

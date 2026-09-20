@@ -1,0 +1,13 @@
+[package]
+name = "chainboot-send"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Send a kernel8.img to a board running rpi-chainboot, then act as a terminal"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+# default-features = off keeps libudev out of the build; we enumerate ports ourselves.
+serialport = { version = "4", default-features = false }
