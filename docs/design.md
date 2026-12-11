@@ -154,6 +154,7 @@ progB は「無いと動かない部品」ではなく「1 コマンドで回す
 | RPi 4B / 400 / CM4 | BCM2711 | `0xFE00_0000` | **対応** |
 | RPi 5 / CM5 | BCM2712 | RP1 経由で全く別 | **対象外** (§8.5) |
 | RPi 1 / Zero / Zero W | BCM2835 | — | 対象外 (armv6, 32bit) |
+| M5Stack CardputerZero (CM0) | RP3A0 (BCM2837) | `0x3F00_0000` | 対応 (Grove 端子の UART、§5.5) |
 
 機種判定は **MIDR_EL1 の実装番号を第一手段**とする (DTB 非依存で QEMU でも動くため)。
 
@@ -206,6 +207,41 @@ dtoverlay=disable-bt
 - 結線: GND-GND, Pi TXD(pin8/GPIO14) → ホスト RXD, ホスト TXD → Pi RXD(pin10/GPIO15)
 - **フロー制御なし (RTS/CTS なし、XON/XOFF なし)**。
   XON/XOFF はバイナリ転送を破壊するため、minicom 側でも必ず無効にすること
+
+### 5.5 M5Stack CardputerZero
+
+CM0 を載せた M5Stack のキャリアボード。SoC は Zero 2 W と同じだが、
+**GPIO14/15 はそのままでは外に出ていない**。Grove 端子への経路は次のとおり (回路図 V0.6.1)。
+
+```
+GPIO14/15 ─ U34 FSW7227 (アナログスイッチ) ─ Grove 黄/白
+              SEL = GPIO4 (LOW: UART / HIGH: I2C1)。基板上は 100k プルダウンのみ
+              /EN = Grove 5V が出ている時だけ有効 (Q10 経由)
+Grove 5V    ← M5IOE1 (I2C1 の 0x4F にある I/O エキスパンダ MCU) の IO4。電源投入時は OFF
+```
+
+EXT 端子 (2.54-14P) 側はさらにレベル変換 (AW39112) を通り、その電源は M5IOE1 の IO13 (EXT 5V) で入る。
+progA は Grove 側だけを有効にする。
+
+`config.txt` では対応できない (`gpio=` は SoC の GPIO しか扱えず、M5IOE1 は I2C の先にある) ため、
+progA は PL011 を初期化して TX をアイドル状態にしてから、最初のバナーを出す前に `cardputer::init` で次を行う。
+
+1. メールボックス (property チャネル, `GET_BOARD_REVISION`) で新形式リビジョンの type が
+   `0x1b` (CM0) か確認する。**違えば GPIO・I2C に一切触れずに戻る** (通常の Pi では何も起きない)
+2. GPIO2/3 を ALT0 にして BSC1 で 0x4F の REV (0x02) を読む。最初はレジスタ番号を書いて STOP してから読み、`0x5A` を確認できなければ repeated START でも試す。
+   以降は識別に成功した方式を使う。どちらでも確認できなければ GPIO2/3 の機能を元に戻して終了
+3. GPIO4 を出力 LOW にする (SoC 既定のプルアップが 100k プルダウンに勝って I2C 側が選ばれるのを防ぐ)
+4. READY (0xB0) に 1 を書き、IO4 の出力値を High にして出力に切り替える。GPIO_I_L で IO4 の High を確認できなければ GPIO_DRV_L の bit3 をクリアしてプッシュプルに設定し、端子のレベルを再確認する。各レジスタの他のビットは保持する
+5. Grove 5V の安定を 10ms 待ってからバナーを出す
+
+banner の直後に、CM0 の場合だけ次のどちらかの行が出る。
+
+```
+chainboot: cardputerzero grove=uart grove5v=on
+chainboot: board=cm0 cardputerzero=no
+```
+
+受信カーネルには GPIO2/3 = ALT0、GPIO4 = 出力 LOW、Grove 5V = ON の状態で渡る。
 
 ---
 
@@ -390,12 +426,22 @@ chainboot/
 └── src/
     ├── main.rs         # chainboot_main, 機種判定, DTB 退避, 受信ループ, ジャンプ
     ├── boot.rs         # _start (global_asm!): core0 選別, EL3→EL2, 自己再配置
-    ├── uart.rs         # PL011 ドライバ + 時刻 (CNTPCT_EL0) + fmt::Write
+    ├── uart.rs         # PL011 ドライバ + fmt::Write
+    ├── cardputer.rs    # CardputerZero 判定と Grove UART 有効化 (§5.5)
+    ├── mbox.rs         # VideoCore mailbox (property チャネル, 1 タグ/呼び出し)
+    ├── i2c.rs          # BSC (I2C マスタ) ポーリングでレジスタ読み書き
+    ├── gpio.rs         # GPFSEL / GPSET / GPCLR (プル設定は扱わない)
+    ├── time.rs         # CNTPCT_EL0 による時刻・期限・ビジーウェイト
+    ├── mmio.rs         # volatile なレジスタ読み書き
     ├── ymodem.rs       # YMODEM-1K レシーバ
     └── crc.rs          # CRC16/XMODEM, CRC32/IEEE (テーブルなし)
 ```
 
-実測サイズ: `chainboot-kernel8.img` 8,648 バイト / `hello-kernel8.img` 3,819 バイト。
+ペリフェラルのドライバ (`mbox` / `i2c` / `gpio`) と基盤 (`time` / `mmio`) は、
+将来の機能追加で再実装しないよう独立モジュールにしている。
+progC とは共有しない方針 (D-12) は変えていない。
+
+実測サイズ: `chainboot-kernel8.img` 12,184 バイト / `hello-kernel8.img` 3,939 バイト。
 
 ---
 

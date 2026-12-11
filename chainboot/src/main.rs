@@ -7,7 +7,13 @@
 #![no_main]
 
 mod boot;
+mod cardputer;
 mod crc;
+mod gpio;
+mod i2c;
+mod mbox;
+mod mmio;
+mod time;
 mod uart;
 mod ymodem;
 
@@ -30,6 +36,8 @@ pub extern "C" fn chainboot_main(dtb_from_firmware: u64) -> ! {
     let (periph, board) = detect_board();
     let mut u = Uart::new(periph);
     u.init();
+    // Connect Grove after TX is idling high, and before printing the banner.
+    let carrier = cardputer::init(periph);
 
     let dtb = relocate_dtb(dtb_from_firmware);
     let _ = writeln!(
@@ -41,6 +49,9 @@ pub extern "C" fn chainboot_main(dtb_from_firmware: u64) -> ! {
         current_el(),
         dtb,
     );
+    if let Some(msg) = carrier.msg() {
+        let _ = writeln!(u, "chainboot: {}", msg);
+    }
 
     let mut name = [0u8; 64];
     loop {

@@ -4,7 +4,10 @@
 //! FIFO buys another 1.4 ms, which is an eternity compared to the receive loop.
 
 use core::fmt;
-use core::ptr::{read_volatile, write_volatile};
+
+use crate::gpio::{Function, Gpio};
+use crate::mmio::{rd, wr};
+use crate::time;
 
 const UARTCLK: u32 = 48_000_000;
 pub const BAUD: u32 = 115_200;
@@ -41,10 +44,6 @@ impl Uart {
         self.periph + 0x0020_1000
     }
 
-    const fn gpio(&self) -> usize {
-        self.periph + 0x0020_0000
-    }
-
     pub fn init(&self) {
         unsafe {
             wr(self.uart() + CR, 0);
@@ -52,11 +51,9 @@ impl Uart {
             // GPIO14/15 to ALT0.  The pull configuration differs between
             // BCM2837 and BCM2711, but `enable_uart=1` has the firmware set it
             // up for us already, so leave it alone.
-            let gpfsel1 = self.gpio() + 0x04;
-            let mut v = rd(gpfsel1);
-            v &= !((0b111 << 12) | (0b111 << 15));
-            v |= (0b100 << 12) | (0b100 << 15);
-            wr(gpfsel1, v);
+            let gpio = Gpio::new(self.periph);
+            gpio.set_function(14, Function::Alt0);
+            gpio.set_function(15, Function::Alt0);
 
             wr(self.uart() + ICR, 0x7ff);
             wr(self.uart() + IBRD, IBRD_VAL);
@@ -100,12 +97,12 @@ impl Uart {
 
     /// Blocks until a byte arrives or `timeout_us` elapses.
     pub fn read(&self, timeout_us: u64) -> Option<Result<u8, ()>> {
-        let deadline = now_us() + timeout_us;
+        let deadline = time::deadline(timeout_us);
         loop {
             if let Some(b) = self.try_getc() {
                 return Some(b);
             }
-            if now_us() >= deadline {
+            if time::expired(deadline) {
                 return None;
             }
         }
@@ -123,30 +120,4 @@ impl fmt::Write for Uart {
         self.puts(s);
         Ok(())
     }
-}
-
-/// Microseconds since power-on, from the architected counter.  Wraps after a
-/// few days of uptime, which is not a situation this program will ever be in.
-pub fn now_us() -> u64 {
-    let (ticks, freq): (u64, u64);
-    unsafe {
-        core::arch::asm!(
-            "mrs {0}, cntpct_el0",
-            "mrs {1}, cntfrq_el0",
-            out(reg) ticks,
-            out(reg) freq,
-            options(nomem, nostack),
-        );
-    }
-    // The firmware always programs CNTFRQ, but don't divide by zero if it did not.
-    let freq = if freq == 0 { 19_200_000 } else { freq };
-    ticks.wrapping_mul(1_000_000) / freq
-}
-
-unsafe fn rd(addr: usize) -> u32 {
-    unsafe { read_volatile(addr as *const u32) }
-}
-
-unsafe fn wr(addr: usize, val: u32) {
-    unsafe { write_volatile(addr as *mut u32, val) }
 }
